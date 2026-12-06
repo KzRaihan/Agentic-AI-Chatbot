@@ -1,7 +1,7 @@
 # ==========================================
 ### Import necessary Libraries
 # ==========================================
-from agentic_chatbot_backend_V1 import chatbot
+from agentic_chatbot_backend_V2 import chatbot
 from langchain_core.messages import BaseMessage, HumanMessage, AIMessage
 import streamlit as st
 
