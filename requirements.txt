@@ -32,4 +32,10 @@ certifi==2026.7.22
 # ===================================
 langgraph-checkpoint-sqlite
 
+# ===================================
+#  tavily web search integration
+# ===================================
+langchain-tavily
+tavily-python
+
 
