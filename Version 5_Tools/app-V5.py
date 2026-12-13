@@ -1,10 +1,10 @@
 
-# ** Here Add the Threading concepts**
+# ** Here Add the tools concepts**
 # ==========================================
 ### Import necessary Libraries
 # ==========================================
 from agentic_chatbot_backend_V5 import chatbot, get_all_threads
-from langchain_core.messages import BaseMessage, HumanMessage, AIMessage
+from langchain_core.messages import BaseMessage, HumanMessage, AIMessage, ToolMessage
 import streamlit as st
 import uuid
 
@@ -154,62 +154,74 @@ user_input = st.chat_input("Type here")
 
 # Run this block after the user submits a message
 if user_input:
-    # First Save the user's message to Streamlit Session sate
-    st.session_state['message_history'].append({
-        'role': 'user', 
-        'content': user_input
-        })
+
+    # Save the user's message in Streamlit session state
+    st.session_state["message_history"].append({
+        "role": "user",
+        "content": user_input
+    })
+
 
     # Display the user's message in the chat interface
-    with st.chat_message('user'):
+    with st.chat_message("user"):
         st.text(user_input)
+
 
     # Pass the current thread ID to LangGraph
     # LangGraph uses this ID to save and retrieve conversation memory
- 
+
     CONFIG = {
         "configurable": {"thread_id": st.session_state["thread_id"]},
         "metadata": {
             "thread_id": st.session_state["thread_id"]
         },
-        "run_name": "chat_trace", # change the default run name in the langsmith 
+        "run_name": "chat_trace",
     }
 
 
 
+    # Assistant streaming block
+    with st.chat_message("assistant"):
+        # Use a mutable holder so the generator can set/modify it
+        status_holder = {"box": None}
 
-    # Create the assistant chat-message container
-    with st.chat_message('assistant'):
+        def ai_only_stream():
+            for message_chunk, metadata in chatbot.stream(
+                {"messages": [HumanMessage(content=user_input)]},
+                config=CONFIG,
+                stream_mode="messages",
+            ):
+                # Lazily create & update the SAME status container when any tool runs
+                if isinstance(message_chunk, ToolMessage):
+                    tool_name = getattr(message_chunk, "name", "tool")
+                    if status_holder["box"] is None:
+                        status_holder["box"] = st.status(
+                            f"🔧 Using `{tool_name}` …", expanded=True
+                        )
+                    else:
+                        status_holder["box"].update(
+                            label=f"🔧 Using `{tool_name}` …",
+                            state="running",
+                            expanded=True,
+                        )
 
-        # Stream the assistant response token by token
-        ai_message = st.write_stream(
+                # Stream ONLY assistant tokens
+                if isinstance(message_chunk, AIMessage):
+                    yield message_chunk.content
 
-            # Return only the content of AI message chunks
-            
-            # Stream messages from the LangGraph chatbot
-            message_chunk.content for message_chunk, metadata in chatbot.stream(
-                {
-                    # send the latest user message to the chatbot
-                    'messages': [HumanMessage(content=user_input)]
-                },
-                # Use the current conversation thread
-                config= CONFIG,
+        ai_message = st.write_stream(ai_only_stream())
 
-                # Stream individual message chunks
-                stream_mode='messages'
+        # Finalize only if a tool was actually used
+        if status_holder["box"] is not None:
+            status_holder["box"].update(
+                label="✅ Tool finished", state="complete", expanded=False
             )
 
-            # Display only AI messages 
-            # This prevents tool and user messages from appearing
-            if isinstance(message_chunk, AIMessage)
-        
-        )
 
     # Save the complete assistant response in Streamlit session state
-    st.session_state['message_history'].append({
-        'role': 'assistant',
-        'content': ai_message
+    st.session_state["message_history"].append({
+        "role": "assistant",
+        "content": ai_message
     })
-
 # for run this 
 # use-> streamlit run app-V4.py
