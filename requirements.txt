@@ -38,4 +38,16 @@ langgraph-checkpoint-sqlite
 langchain-tavily
 tavily-python
 
+# ===================================
+# RAG
+# ===================================
+langchain-community
+langchain-text-splitters
+faiss-cpu
+pypdf
 
+# ===================================
+# Embeddings
+# ===================================
+langchain-huggingface
+sentence-transformers
