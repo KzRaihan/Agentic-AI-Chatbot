@@ -3,8 +3,12 @@
 # ==========================================
 from langgraph.graph import StateGraph, START, END
 from typing import TypedDict, Annotated
-from langchain_core.messages import BaseMessage, HumanMessage
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_groq import ChatGroq
+from langchain_huggingface import HuggingFaceEmbeddings
+from langchain_community.document_loaders import PyPDFLoader
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain_community.vectorstores import FAISS
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode, tools_condition
 from langchain_tavily import TavilySearch
@@ -27,9 +31,84 @@ llm = ChatGroq(
     temperature=0.1
 )
 
+# Define the embedding model
+embeddings = HuggingFaceEmbeddings(
+    model_name="sentence-transformers/all-MiniLM-L6-v2"
+)
+
+
+# Define the Vector Database and store the embedding vectors
+def ingest_rag_document(file_path):
+    # locally story the embedding vector
+    DB_PATH = "faiss_db"
+    # load the file
+    loader = PyPDFLoader(file_path)
+    docs = loader.load()
+
+    # split the docs
+    splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
+    chunks = splitter.split_documents(docs)
+
+    # initial the vector database
+    vector_store = FAISS.from_documents(chunks, embeddings)
+    vector_store.save_local(DB_PATH)
+
+# For Retrieval : load the embedded vectors and perform the retriever operation
+def get_retriever():
+    DB_PATH = "faiss_db"
+
+    vector_store = FAISS.load_local(
+        folder_path=DB_PATH,
+        embeddings = embeddings,
+        allow_dangerous_deserialization=True
+    )
+
+    retriever = vector_store.as_retriever(
+        search_type="similarity",
+        search_kwargs={"k":4}
+    )
+    return retriever
+
 # ==========================================
 ### Step 2.1: Define all tool
 # ==========================================
+
+# 0. RAG Tools
+@tool
+def rag_tool(query: str) -> str:
+    """
+    Retrieve relevant information from the PDF document.
+
+    Use this tool when the user asks factual or conceptual questions
+    that may be answered using the stored PDF documents.
+
+    Args:
+        query: The question or search query used to retrieve PDF content.
+    """
+    retriever = get_retriever()
+
+    documents = retriever.invoke(query)
+
+    if not documents:
+        return "No relevant information was found in the PDF."
+
+    formatted_documents = []
+
+    for index, document in enumerate(documents, start=1):
+        source = document.metadata.get("source", "Unknown source")
+        page = document.metadata.get("page", "Unknown page")
+
+        formatted_documents.append(
+            f"Document {index}\n"
+            f"Source: {source}\n"
+            f"Page: {page}\n"
+            f"Content: {document.page_content}"
+        )
+
+    return "\n\n".join(formatted_documents)
+
+
+
 # 1. Tools_Tavily
 # -------------------
 search_tool = TavilySearch(
@@ -201,12 +280,16 @@ def get_current_weather(location: str) -> str:
         return f"Unexpected weather API response: {error}"
 
 
+
+
+
+
 # ==========================================
 ### Step 2.2: Bind tools to LLM
 # ==========================================
 
 # Make tool list
-tools = [search_tool,calculator, get_stock_price,get_current_weather]
+tools = [search_tool,calculator, get_stock_price,get_current_weather, rag_tool]
 
 # Make the LLM tool-aware(bind)
 llm_with_tools = llm.bind_tools(tools)
@@ -222,19 +305,46 @@ class ChatState(TypedDict):
 # ==========================================
 ### Step 5: Define the node of the Graph
 # ==========================================
-# Node 1: chat_node
-def chat_node(state:ChatState):
-    # take user query from state
-    messages = state['messages']
 
-    # send to the llm
+
+# Nodes 1
+def chat_node(state: ChatState):
+    """LLM node that can answer directly or call an appropriate tool."""
+
+    system_message = SystemMessage(
+        content=(
+            "You are a helpful Agentic Chatbot with access to several tools.\n\n"
+
+            "Tool usage instructions:\n"
+            "- Use `rag_tool` for questions about the uploaded PDF or document. "
+            "Always retrieve relevant document content before answering PDF-related questions.\n"
+            "- Use `search_tool` for current events, recent information, or information "
+            "that requires an internet search.\n"
+            "- Use `calculator` for mathematical calculations. Do not calculate complex "
+            "expressions manually when the calculator is available.\n"
+            "- Use `get_stock_price` when the user asks for the current price of a stock.\n"
+            "- Use `get_current_weather` when the user asks about current weather for a location.\n\n"
+
+            "Answer general questions directly when no tool is required. "
+            "Do not invent information from the uploaded document. "
+            "If the user asks about a PDF but no document is available, ask them to upload a PDF. "
+            "After receiving a tool result, provide a clear and helpful final answer."
+        )
+    )
+
+    messages = [
+        system_message,
+        *state["messages"]
+    ]
+
     response = llm_with_tools.invoke(messages)
 
-    # update and return state
-    return {'messages': [response]} 
+    return {"messages": [response]}
 
-# Node 2: Tool node
-tool_node = ToolNode(tools)  # Executes tool calls
+
+
+# Nodes 2 - tool node
+tool_node = ToolNode(tools)
 
 
 # ==========================================
