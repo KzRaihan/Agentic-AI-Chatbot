@@ -1,79 +1,72 @@
-# ==========================================
-### Step 1: Import necessary Libraries
-# ==========================================
 from langgraph.graph import StateGraph, START, END
 from typing import TypedDict, Annotated
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_groq import ChatGroq
 from langchain_huggingface import HuggingFaceEmbeddings
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.graph.message import add_messages
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_community.vectorstores import FAISS
-from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode, tools_condition
 from langchain_tavily import TavilySearch
 from langchain_core.tools import tool
-from langgraph.checkpoint.sqlite import SqliteSaver
 import sqlite3
-from typing import Any
-import requests
 import math
-import os
-
+import requests
+import os 
+from typing import Any
+from langgraph.types import interrupt, Command
 from dotenv import load_dotenv
+
 load_dotenv()
 
-# ==========================================
-### Step 2: Initial the LLM
-# ==========================================
+
+# LLM 
 llm = ChatGroq(
     model="openai/gpt-oss-120b",
     temperature=0.1
 )
 
-# Define the embedding model
+
+# Embeddings model
 embeddings = HuggingFaceEmbeddings(
     model_name="sentence-transformers/all-MiniLM-L6-v2"
 )
 
 
-# Define the Vector Database and store the embedding vectors
+
 def ingest_rag_document(file_path):
-    # locally story the embedding vector
     DB_PATH = "faiss_db"
-    # load the file
     loader = PyPDFLoader(file_path)
     docs = loader.load()
-
-    # split the docs
     splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
     chunks = splitter.split_documents(docs)
-
-    # initial the vector database
     vector_store = FAISS.from_documents(chunks, embeddings)
     vector_store.save_local(DB_PATH)
+    
 
-# For Retrieval : load the embedded vectors and perform the retriever operation
+
 def get_retriever():
     DB_PATH = "faiss_db"
-
     vector_store = FAISS.load_local(
-        folder_path=DB_PATH,
-        embeddings = embeddings,
-        allow_dangerous_deserialization=True
-    )
-
+            folder_path=DB_PATH,
+            embeddings=embeddings,
+            allow_dangerous_deserialization=True
+        )
+    
     retriever = vector_store.as_retriever(
         search_type="similarity",
-        search_kwargs={"k":4}
+        search_kwargs={"k": 4}
     )
+
     return retriever
 
-# ==========================================
-### Step 2.1: Define all tool
-# ==========================================
 
-# 0. RAG Tools
+
+
+# rag tool
+
 @tool
 def rag_tool(query: str) -> str:
     """
@@ -86,7 +79,6 @@ def rag_tool(query: str) -> str:
         query: The question or search query used to retrieve PDF content.
     """
     retriever = get_retriever()
-
     documents = retriever.invoke(query)
 
     if not documents:
@@ -109,16 +101,16 @@ def rag_tool(query: str) -> str:
 
 
 
-# 1. Tools_Tavily
-# -------------------
+
+# Tools
+
 search_tool = TavilySearch(
     max_results=5,
     topic="general",
     search_depth="advanced"
 )
 
-# 2. Tools__ calculator
-# ----------------------
+
 @tool
 def calculator(expression: str) -> str:
     """
@@ -143,21 +135,51 @@ def calculator(expression: str) -> str:
     except Exception as e:
         return f"Calculation error: {str(e)}"
 
-# 3. Tools__ stock price 
-# ----------------------
+
+
+
 @tool
 def get_stock_price(symbol: str) -> dict:
     """
     Fetch latest stock price for a given symbol (e.g. 'AAPL', 'TSLA') 
     using Alpha Vantage with API key in the URL.
     """
-    url = f"https://www.alphavantage.co/query?function=GLOBAL_QUOTE&symbol={symbol}&apikey=HD9D2MXFY91MGWSH"
+    url = f"https://www.alphavantage.co/query?function=GLOBAL_QUOTE&symbol={symbol}&apikey=9MZO2JUBR7IFNTOI"
     r = requests.get(url)
     return r.json()
 
 
-# 4. Tools__ get_current_weather
-# ------------------------------
+
+@tool
+def purchase_stock(symbol: str, quantity: int) -> dict:
+    """
+    Simulate purchasing a given quantity of a stock symbol.
+
+    HUMAN-IN-THE-LOOP:
+    Before confirming the purchase, this tool will interrupt
+    and wait for a human decision ("yes" / anything else).
+    """
+    # This pauses the graph and returns control to the caller
+    decision = interrupt(f"Approve buying {quantity} shares of {symbol}? (yes/no)")
+
+    if isinstance(decision, str) and decision.lower() == "yes":
+        return {
+            "status": "success",
+            "message": f"Purchase order placed for {quantity} shares of {symbol}.",
+            "symbol": symbol,
+            "quantity": quantity,
+        }
+    
+    else:
+        return {
+            "status": "cancelled",
+            "message": f"Purchase of {quantity} shares of {symbol} was declined by human.",
+            "symbol": symbol,
+            "quantity": quantity,
+        }
+
+
+
 
 @tool
 def get_current_weather(location: str) -> str:
@@ -278,33 +300,23 @@ def get_current_weather(location: str) -> str:
 
     except (KeyError, TypeError, ValueError) as error:
         return f"Unexpected weather API response: {error}"
+    
 
-
-
-
-
-
-# ==========================================
-### Step 2.2: Bind tools to LLM
-# ==========================================
 
 # Make tool list
-tools = [search_tool,calculator, get_stock_price,get_current_weather, rag_tool]
+tools = [search_tool,calculator, get_stock_price,get_current_weather, rag_tool, purchase_stock]
 
-# Make the LLM tool-aware(bind)
+# Make the LLM tool-aware
 llm_with_tools = llm.bind_tools(tools)
 
 
-# ==========================================
-### Step 3: Define the State of the Graph
-# ==========================================
+
+
+# State
 class ChatState(TypedDict):
+
     messages: Annotated[list[BaseMessage], add_messages]
 
-
-# ==========================================
-### Step 5: Define the node of the Graph
-# ==========================================
 
 
 # Nodes 1
@@ -323,6 +335,7 @@ def chat_node(state: ChatState):
             "- Use `calculator` for mathematical calculations. Do not calculate complex "
             "expressions manually when the calculator is available.\n"
             "- Use `get_stock_price` when the user asks for the current price of a stock.\n"
+            "- Use `purchase_stock` when the user wants to purchase a stock.\n"
             "- Use `get_current_weather` when the user asks about current weather for a location.\n\n"
 
             "Answer general questions directly when no tool is required. "
@@ -343,40 +356,40 @@ def chat_node(state: ChatState):
 
 
 
+
 # Nodes 2 - tool node
 tool_node = ToolNode(tools)
 
 
-# ==========================================
-### Step 4: Define the Graph with Sqlite
-# ==========================================
 
-# create an connection object with the sqlite
+# Checkpointer
 conn = sqlite3.connect(database="chatbot.db", check_same_thread=False)
-
 checkpoint = SqliteSaver(conn)
 
+
+
+# graph
 graph = StateGraph(ChatState)
 
 # add nodes
-graph.add_node("chat_node", chat_node)
-graph.add_node("tools", tool_node)
+graph.add_node('chat_node', chat_node)
+graph.add_node('tools', tool_node)
 
-# add edges
-graph.add_edge(START, "chat_node")
-graph.add_conditional_edges("chat_node", tools_condition)
-graph.add_edge("tools", "chat_node")
+#add edges
+graph.add_edge(START, 'chat_node')
+graph.add_conditional_edges("chat_node",tools_condition)
+graph.add_edge('tools', 'chat_node')
 
-# compile
 chatbot = graph.compile(checkpointer=checkpoint)
 
 
-# Get the all unique threads information
-def get_all_threads():
-    all_thread = set()
-    for ckpt in checkpoint.list(None):
-        all_thread.add(ckpt.config['configurable']['thread_id'])
 
-    return list(all_thread) 
+# Helper functions for Streamlit frontend
+def get_all_threads():
+    all_threads = set()
+    for ckpt in checkpoint.list(None):
+        all_threads.add(ckpt.config['configurable']['thread_id'])
+
+    return list(all_threads)
 
 
